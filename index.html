@@ -177,6 +177,11 @@ body.gated .wsbar, body.gated .tabs, body.gated .panel, body.gated .exportbar, b
 .gate .desc{font-size:12.5px;color:var(--ink-soft);line-height:1.55;margin:0 0 16px}
 #cloudPill{margin-left:auto;align-self:center;cursor:pointer}
 body.gated #hdrEyebrow{visibility:hidden}
+body:not(.is-admin) .admin-only{display:none !important}
+.rolechip{font-family:'IBM Plex Mono',monospace;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;padding:2px 7px;border-radius:2px;margin-left:6px;vertical-align:middle;background:var(--weld-soft);color:var(--weld)}
+#actTable td{vertical-align:top}
+#actTable details summary{cursor:pointer;color:var(--weld);font-size:11.5px}
+#actTable .chg{white-space:pre-wrap;font-family:'IBM Plex Mono',monospace;font-size:11px;line-height:1.5;margin-top:4px;max-width:560px}
 </style>
 </head>
 <body>
@@ -219,10 +224,11 @@ body.gated #hdrEyebrow{visibility:hidden}
 <div class="tabs">
   <div class="tab active" data-tab="build">Convert bill</div>
   <div class="tab" data-tab="items">Item master</div>
-  <div class="tab" data-tab="rules">Pricing rules</div>
-  <div class="tab" data-tab="settings">Settings</div>
+  <div class="tab admin-only" data-tab="rules">Pricing rules</div>
+  <div class="tab admin-only" data-tab="settings">Settings</div>
   <div class="tab" data-tab="companies">Companies &amp; suppliers</div>
   <div class="tab" data-tab="log">Export log</div>
+  <div class="tab admin-only" data-tab="activity">Activity log</div>
   <div class="tab" data-tab="cloud">Cloud &amp; backup</div>
   <span id="cloudPill" class="chip" style="display:none" title="Cloud sync — click for details"></span>
 </div>
@@ -380,13 +386,14 @@ body.gated #hdrEyebrow{visibility:hidden}
   <h3>Companies &amp; suppliers</h3>
   <p class="desc">Each company has its own items, rules, settings and suppliers.</p>
 
-  <div class="btnrow" style="margin:0 0 14px">
+  <div class="btnrow admin-only" style="margin:0 0 14px">
     <input id="newCompanyName" placeholder="new company name, e.g. Company name — Branch" style="width:380px">
     <button class="primary" id="addCompanyBtn">Add company</button>
   </div>
 
   <div id="companyList"></div>
 
+  <div class="admin-only">
   <div class="sub">Move an item master between companies</div>
   <p class="desc">Replaces the destination's item master.</p>
   <div class="btnrow">
@@ -395,12 +402,13 @@ body.gated #hdrEyebrow{visibility:hidden}
     <select id="copyTo" style="min-width:230px"></select>
     <button id="copyMasterBtn">Copy master</button>
   </div>
+  </div>
 
   <div class="sub">Master list (Excel — editable) <span class="chip" id="masterXlsxScope"></span></div>
   <p class="desc">Items, suppliers and settings of this company. Edit in Excel and import back — full instructions are inside the file.</p>
   <div class="btnrow">
     <button id="masterXlsxExportBtn">Export master list to Excel</button>
-    <button id="masterXlsxImportBtn">Import from Excel</button>
+    <button id="masterXlsxImportBtn" class="admin-only">Import from Excel</button>
   </div>
   <input type="file" id="masterXlsxImportFile" accept=".xlsx,.xls" style="display:none">
   <div id="masterXlsxStatus" class="desc" style="margin-top:6px"></div>
@@ -427,12 +435,34 @@ body.gated #hdrEyebrow{visibility:hidden}
   </div>
   <div id="cloudStatus" class="note" style="display:none"></div>
 
+  <div class="admin-only">
   <div class="sub">Whole-workspace backup</div>
   <p class="desc">All companies in one file, kept offline by you. Restoring replaces everything — and when logged in, it becomes the cloud copy every PC loads.</p>
   <div class="btnrow">
     <button id="wsBackupBtn">Download workspace backup</button>
     <button id="wsRestoreBtn">Restore workspace</button>
   </div>
+  </div>
+</div>
+
+<!-- ============ ACTIVITY LOG (admin) ============ -->
+<div class="panel" id="tab-activity">
+  <h3>Activity log</h3>
+  <p class="desc">Who did what, from every PC: logins, company picks, PDFs read, XML made, and every change to items, suppliers, settings and rules. Only admins can see this. The same log is a Google Sheet in the cloud folder.</p>
+  <div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
+    <div><label class="fld">From</label><input type="date" id="actFrom"></div>
+    <div><label class="fld">To</label><input type="date" id="actTo"></div>
+    <div><label class="fld">User</label><select id="actUser"><option value="">Everyone</option></select></div>
+    <div><label class="fld">Action</label><select id="actAction"><option value="">All actions</option></select></div>
+    <div><label class="fld">Search</label><input id="actSearch" placeholder="invoice no, item, company…"></div>
+  </div>
+  <div class="btnrow">
+    <button class="primary" id="actLoadBtn">Load log</button>
+    <button id="actXlsxBtn">Download Excel</button>
+    <a id="actSheetLink" target="_blank" rel="noopener" style="align-self:center;font-size:12px;display:none">Open the log sheet ↗</a>
+  </div>
+  <div id="actStatus" class="desc" style="margin-top:8px"></div>
+  <div class="scroll"><table class="grid" id="actTable"></table></div>
 </div>
 
 <!-- ============ LOG ============ -->
@@ -440,7 +470,7 @@ body.gated #hdrEyebrow{visibility:hidden}
   <h3>Export log</h3>
   <p class="desc">Bills already exported — stops duplicates.</p>
   <div class="scroll"><table class="grid" id="logTable"></table></div>
-  <div class="btnrow"><button class="danger" id="clearLogBtn">Clear log</button></div>
+  <div class="btnrow admin-only"><button class="danger" id="clearLogBtn">Clear log</button></div>
 </div>
 
 </div>
@@ -520,8 +550,14 @@ function money(n){ return (r2(n)).toLocaleString('en-IN',{minimumFractionDigits:
 function qtyFmt(n){ const r=Math.round(n*1000)/1000; return String(r); }
 function num(v){ const n = parseFloat(String(v==null?'':v).replace(/,/g,'').trim()); return isNaN(n)?null:n; }
 function todayISO(){ const d=new Date(); return d.toISOString().slice(0,10); }
+function dmyTime(v){
+  const d = v instanceof Date ? v : new Date(v);
+  if(isNaN(d)) return String(v||'');
+  const p = n => String(n).padStart(2,'0');
+  return `${p(d.getDate())}-${p(d.getMonth()+1)}-${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 function dmy(iso){ const m = String(iso||'').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : String(iso||''); }
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 function isoToTally(iso){ return (iso||'').replace(/-/g,''); }
 function stamp(){
   const d = new Date(), p = n => String(n).padStart(2,'0');
@@ -662,6 +698,7 @@ let storageOK = null;   // null until first attempt; false means nothing is pers
 
 async function save(){
   dehydrate();
+  if(!cloudApplying) actTrack();   // item, supplier, settings and rule edits go to the activity log
   try{
     localStorage.setItem(STORE_KEY, JSON.stringify(db));
     if(storageOK !== true){ storageOK = true; renderStorageBanner(); }
@@ -754,6 +791,8 @@ async function load(){
   }catch(e){ storageOK = false; }
   db = loaded || repair(blankWorkspace());
   hydrate();
+  actLoadQueue();
+  actBase = actSnap();
   renderAll();
 }
 
@@ -767,6 +806,7 @@ async function switchCompany(id){
   await save();
   renderAll();
   const c = activeCompany();
+  actLog('Company selected', c.label);
   toast(`Switched to ${c.label} — ${items.length} item${items.length===1?'':'s'} in its master`);
 }
 
@@ -791,7 +831,7 @@ const CLOUD_URL = 'https://script.google.com/macros/s/AKfycbx_h_B-5o0aM95zqvX0fs
 const CLOUD_CFG_KEY = 'jwnc_purchase_cloud';
 const CLOUD_PUSH_DELAY = 3000;
 const CLOUD_POLL_MS = 120000;
-let cloud = { url:'', user:'', key:'', rev:'', dirty:false, lastSync:'', lastBy:'', snap:'' };
+let cloud = { url:'', user:'', key:'', role:'', rev:'', dirty:false, lastSync:'', lastBy:'', snap:'' };
 let cloudState = 'off';      // off | ok | pending | saving | offline | conflict | error
 let cloudMsg = '';
 let cloudTimer = null, cloudRetry = null, cloudBusy = false, cloudApplying = false;
@@ -817,7 +857,7 @@ function cloudHash(str){
 function cloudTime(iso){
   if(!iso) return '';
   const d = new Date(iso);
-  return isNaN(d) ? '' : d.toLocaleString('en-IN', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' });
+  return isNaN(d) ? '' : dmyTime(d);
 }
 
 async function cloudCall(action, extra){
@@ -853,6 +893,7 @@ function cloudApply(p){
     if(!fixed) throw new Error('The cloud copy could not be read.');
     db = fixed; hydrate(); selectedItems.clear();
     save(); renderAll();
+    actBase = actSnap();   // what came from the cloud is someone else's work, not this user's edit
   } finally { cloudApplying = false; }
 }
 
@@ -915,6 +956,12 @@ async function cloudPush(force){
       cloud.dirty = cloudEditSeq !== seq;   // edits made while uploading go up next round
       cloudSaveCfg();
       cloudChoice = null;
+      if(r.adjusted){
+        // The script kept the cloud's own rules, settings or company list —
+        // only an admin can change those. Show what was actually saved.
+        try{ const r2 = await cloudCall('load'); if(r2.ok && !r2.empty) cloudAdopt(r2); }catch(e){}
+        toast('Only an admin can change pricing rules, settings or the company list — those changes were undone.');
+      }
       cloudSetState(cloud.dirty ? 'pending' : 'ok');
       if(cloud.dirty){ clearTimeout(cloudTimer); cloudTimer = setTimeout(() => cloudPush(false), CLOUD_PUSH_DELAY); }
     } else if(r.conflict){
@@ -951,6 +998,8 @@ async function cloudCheck(opts){
   try{
     const m = await cloudCall('ping');
     if(!m.ok){ cloudSetState('error', m.error); return; }
+    if((m.role || 'user') !== cloud.role){ cloud.role = m.role || 'user'; cloudSaveCfg(); cloudRender(); }
+    actFlush();
 
     if(!m.rev){   // nothing in the cloud yet — this PC becomes the first copy, if it has anything
       cloudBusy = false;
@@ -1001,6 +1050,7 @@ async function cloudCheck(opts){
 
 async function cloudResolve(how){
   if(cloudBusy) return;
+  actLog('Cloud conflict settled', { combine:'Combined both copies', cloud:'Used the cloud copy', mine:"Used this PC's copy (replaced the cloud)" }[how] || how);
   if(how === 'mine'){
     cloudChoice = null;
     await cloudPush(true);
@@ -1033,7 +1083,16 @@ async function cloudResolve(how){
 
 function cloudSetState(s, msg){ cloudState = s; cloudMsg = msg || ''; cloudRender(); }
 
+function isAdmin(){ return cloudOn() && cloud.role === 'admin'; }
+function applyRole(){
+  document.body.classList.toggle('is-admin', isAdmin());
+  const act = document.querySelector('.tab.active');
+  if(act && act.classList.contains('admin-only') && !isAdmin()){
+    const t = document.querySelector('.tab[data-tab="build"]'); if(t) t.click();
+  }
+}
 function cloudRender(){
+  applyRole();
   const pill = $('cloudPill'), st = $('cloudStatus'), ban = $('cloudBanner');
   if(!pill || !st || !ban) return;
   if(!cloudOn()){
@@ -1051,14 +1110,14 @@ function cloudRender(){
     off:      ['',     '☁ Connecting…']
   }[cloudState] || ['', '☁ Connecting…'];
   pill.className = 'chip ' + look[0];
-  pill.textContent = look[1] + ' · ' + cloud.user;
+  pill.textContent = look[1] + ' · ' + cloud.user + (cloud.role === 'admin' ? ' (admin)' : '');
   pill.title = cloudMsg || 'Logged in as ' + cloud.user + ' — click for details';
   pill.style.display = '';
 
   st.style.display = '';
   st.className = 'note ' + ({ ok:'ok', pending:'warn', saving:'warn' }[cloudState] || (cloudState === 'off' ? '' : 'bad'));
   st.innerHTML = cloudState === 'ok'
-    ? `Logged in as <b>${esc(cloud.user)}</b>. Last cloud save${last ? ':' + esc(last) : ''}${cloud.lastBy ? ' by ' + esc(cloud.lastBy) : ''}.`
+    ? `Logged in as <b>${esc(cloud.user)}</b> (${cloud.role === 'admin' ? 'admin — full access' : 'user — bills, items and suppliers'}). Last cloud save${last ? ':' + esc(last) : ''}${cloud.lastBy ? ' by ' + esc(cloud.lastBy) : ''}.`
     : esc(cloudMsg || look[1]);
 
   if(cloudChoice){
@@ -1131,15 +1190,17 @@ async function cloudConnect(urlIn, userIn, key, report){
   Object.assign(cloud, { url, user, key });
   report('Checking the login…', 'info');
   let m;
-  try{ m = await cloudCall('ping'); }
+  try{ m = await cloudCall('ping', { login:true, company: activeCompany() ? activeCompany().label : '', ua: pcLabel() }); }
   catch(e){ cloud = prev; report(e.message); return false; }
   if(!m.ok){ cloud = prev; report(m.error || 'The cloud refused the login.'); return false; }
   cloud.user = m.user || user;          // the name exactly as the Apps Script spells it
+  cloud.role = m.role || 'user';
   if(!sameStore){ cloud.rev = ''; cloud.lastSync = ''; cloud.lastBy = ''; cloud.dirty = false; cloud.snap = ''; }
   cloudChoice = null;
   cloudSaveCfg();
   cloudSetState('off', 'Connecting…');
   await cloudCheck({ manual:true, startup:true });
+  actFlush();
   return true;
 }
 
@@ -1179,13 +1240,16 @@ function cloudStart(){
 
   const logOut = (wipe) => {
     clearTimeout(cloudTimer); clearTimeout(cloudRetry);
-    cloud = wipe ? { url: cloud.url, user:'', key:'', rev:'', dirty:false, lastSync:'', lastBy:'', snap:'' }
-                 : Object.assign({}, cloud, { key:'' });
+    actLog('Logged out', wipe ? 'and cleared this browser' : '');
+    actFlush(true);   // sends with the login still in place; anything unsent waits for this user's next login
+    cloud = wipe ? { url: cloud.url, user:'', key:'', role:'', rev:'', dirty:false, lastSync:'', lastBy:'', snap:'' }
+                 : Object.assign({}, cloud, { key:'', role:'' });
     cloudChoice = null;
     if(wipe){
       try{ localStorage.removeItem(STORE_KEY); }catch(e){}
       db = repair(blankWorkspace()); hydrate(); selectedItems.clear(); supLines = [];
       $('pasteBox').value = ''; $('readNote').innerHTML = '';
+      actBase = actSnap();
       renderAll();
     }
     cloudSaveCfg(); cloudFillForm(); cloudSetState('off');
@@ -1215,6 +1279,228 @@ function cloudStart(){
 
   if(cloudOn()) cloudCheck({ startup:true });
 }
+
+/* ============================ ACTIVITY LOG ============================
+   Every login, company pick, PDF read, XML made, and every change to the item
+   master, suppliers (party master), settings, pricing rules and company list
+   is sent to the Apps Script, which stamps the user and time and writes it to
+   a Google Sheet. Only an admin can read it back (Activity log tab).
+
+   Edits are found by comparing the workspace before and after each save(), so
+   every way of changing an item — typing in the table, bulk edit, paste,
+   Excel import, saving a bill-name mapping — is caught without hooking each
+   button. Whatever arrives from the cloud is someone else's work and is taken
+   in as the new starting point, never logged as this user's edit.
+
+   Events wait in this browser's own queue until they reach the cloud, tagged
+   with who made them, so a lost connection or a log-out never drops them and
+   never sends them under the next person's name. */
+const ACT_QUEUE_KEY = 'jwnc_purchase_actlog_queue';
+let actQueue = [], actTimer = null, actSending = false, actBase = null;
+let lastPdfName = '';
+
+function actLoadQueue(){
+  try{ actQueue = JSON.parse(localStorage.getItem(ACT_QUEUE_KEY) || '[]'); }catch(e){ actQueue = []; }
+  if(!Array.isArray(actQueue)) actQueue = [];
+}
+function actSaveQueue(){ try{ localStorage.setItem(ACT_QUEUE_KEY, JSON.stringify(actQueue.slice(-1000))); }catch(e){} }
+function pcLabel(){
+  const ua = navigator.userAgent || '';
+  const os = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Mac OS/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'PC';
+  const br = /Edg\//.test(ua) ? 'Edge' : /OPR\/|Opera/.test(ua) ? 'Opera' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'browser';
+  return `${os} · ${br}`;
+}
+function actLog(action, detail, changes, company){
+  if(!cloud.user) return;
+  const c = company !== undefined ? company : (activeCompany() ? activeCompany().label : '');
+  actQueue.push({ by: cloud.user, a: action, d: detail || '', x: changes && changes.length ? changes.slice(0, 300) : undefined,
+                  c, ct: dmyTime(new Date()) });
+  actSaveQueue();
+  clearTimeout(actTimer); actTimer = setTimeout(() => actFlush(), 1500);
+}
+async function actFlush(evenIfLeaving){
+  if(actSending || !cloudOn()) return;
+  const me = String(cloud.user || '').toLowerCase();
+  const batch = actQueue.filter(e => String(e.by || '').toLowerCase() === me).slice(0, 100);
+  if(!batch.length) return;
+  actSending = true;
+  let sent = false;
+  try{
+    const r = await cloudCall('log', { events: batch.map(e => ({ a:e.a, d:e.d, x:e.x, c:e.c, ct:e.ct })) });
+    if(r && r.ok){ actQueue = actQueue.filter(e => !batch.includes(e)); actSaveQueue(); sent = true; }
+  }catch(e){ /* stays queued */ }
+  finally{
+    actSending = false;
+    if(!evenIfLeaving && cloudOn() && actQueue.some(e => String(e.by||'').toLowerCase() === me)){
+      clearTimeout(actTimer); actTimer = setTimeout(() => actFlush(), sent ? 800 : 30000);
+    }
+  }
+}
+
+function actSnap(){
+  if(!db) return null;
+  dehydrate();
+  const m = {};
+  db.companies.forEach(c => {
+    m[c.id] = JSON.parse(JSON.stringify({ label:c.label, billMode:c.billMode, tieMode:c.tieMode,
+      settings:c.settings, rules:c.rules, items:c.items, suppliers:c.suppliers }));
+  });
+  return m;
+}
+const ACT_ITEM_FIELDS = { code:'Code', name:'Tally item', cat:'Category', unit:'Unit', h:'Height ft', l:'Length ft',
+  bundle:'Bundle kg', hsn:'HSN', gst:'GST %', variants:'Bill names' };
+const ACT_SUP_FIELDS = { name:'Ledger name', gstin:'GSTIN', state:'State' };
+function actVal(v){
+  if(v == null || v === '') return '(blank)';
+  return typeof v === 'object' ? JSON.stringify(v) : String(v);
+}
+function actFields(a, b, labels){
+  const out = [];
+  new Set(Object.keys(a||{}).concat(Object.keys(b||{}))).forEach(k => {
+    if(k === 'id') return;
+    const x = a ? a[k] : undefined, y = b ? b[k] : undefined;
+    if(JSON.stringify(x == null ? '' : x) === JSON.stringify(y == null ? '' : y)) return;
+    out.push(`${(labels && labels[k]) || k}: ${actVal(x)} → ${actVal(y)}`);
+  });
+  return out;
+}
+/* Matches rows by hidden ID first, then by code (or supplier name). A row whose
+   code was retyped in place still pairs up by position, so it reads as one
+   change rather than a removal plus an addition. */
+function actRows(oldA, newA, keyOf, labels, nameOf){
+  oldA = oldA || []; newA = newA || [];
+  const used = new Set(), lines = []; let add = 0, rm = 0, ch = 0;
+  const unNew = [];
+  newA.forEach((it, i) => {
+    let j = -1;
+    if(it.id) j = oldA.findIndex((o, k) => !used.has(k) && o.id === it.id);
+    if(j < 0){ const key = keyOf(it); if(key) j = oldA.findIndex((o, k) => !used.has(k) && keyOf(o) === key); }
+    if(j < 0){ unNew.push(i); return; }
+    used.add(j);
+    const fd = actFields(oldA[j], it, labels);
+    if(fd.length){ ch++; lines.push(`Changed ${nameOf(it)}: ${fd.join('; ')}`); }
+  });
+  unNew.slice().forEach(i => {
+    if(i < oldA.length && !used.has(i)){
+      used.add(i); unNew.splice(unNew.indexOf(i), 1);
+      const fd = actFields(oldA[i], newA[i], labels);
+      if(fd.length){ ch++; lines.push(`Changed ${nameOf(newA[i])}: ${fd.join('; ')}`); }
+    }
+  });
+  unNew.forEach(i => { add++; lines.push(`Added ${nameOf(newA[i])}`); });
+  oldA.forEach((o, j) => { if(!used.has(j)){ rm++; lines.push(`Removed ${nameOf(o)}`); } });
+  return { add, rm, ch, lines };
+}
+function actSummary(r){
+  return [r.add && `${r.add} added`, r.ch && `${r.ch} changed`, r.rm && `${r.rm} removed`].filter(Boolean).join(', ');
+}
+function actTrack(){
+  const now = actSnap();
+  const was = actBase;
+  actBase = now;
+  if(!was || !now || !cloud.user) return;
+  // Users can't reach these screens; if a browser still changes them, the cloud
+  // refuses the change — record it as an attempt, not as a change that stuck.
+  const tried = cloud.role === 'admin' ? '' : 'Refused (admin only): ';
+  Object.keys(was).forEach(id => {
+    if(!now[id]) actLog('Company deleted', tried + was[id].label, undefined, was[id].label);
+  });
+  Object.keys(now).forEach(id => {
+    const a = was[id], b = now[id];
+    if(!a){ actLog('Company added', tried + b.label, undefined, b.label); return; }
+    const items = actRows(a.items, b.items, it => tight(it.code), ACT_ITEM_FIELDS,
+                          it => `${it.code || '(no code)'} — ${it.name || '(no name)'}`);
+    if(items.lines.length) actLog('Item master', actSummary(items), items.lines, b.label);
+    const sups = actRows(a.suppliers, b.suppliers, s => tight(s.name), ACT_SUP_FIELDS, s => s.name || '(unnamed supplier)');
+    if(sups.lines.length) actLog('Party master', actSummary(sups), sups.lines, b.label);
+    const setLabels = {};
+    if(typeof SETTINGS_FIELDS_PB !== 'undefined') SETTINGS_FIELDS_PB.forEach(f => setLabels[f[0]] = f[1]);
+    const set = actFields(a.settings, b.settings, setLabels);
+    if(a.label !== b.label) set.unshift(`Company label: ${actVal(a.label)} → ${actVal(b.label)}`);
+    if(a.billMode !== b.billMode) set.push(`Billing mode: ${actVal(a.billMode)} → ${actVal(b.billMode)}`);
+    if(a.tieMode !== b.tieMode) set.push(`Rounding/tie mode: ${actVal(a.tieMode)} → ${actVal(b.tieMode)}`);
+    if(set.length) actLog('Settings', tried + `${set.length} change${set.length===1?'':'s'}`, set, b.label);
+    const rl = [];
+    new Set(Object.keys(a.rules||{}).concat(Object.keys(b.rules||{}))).forEach(k => {
+      const nm = ((b.rules||{})[k] || (a.rules||{})[k] || {}).label || k;
+      actFields((a.rules||{})[k], (b.rules||{})[k]).forEach(l => rl.push(`${nm} — ${l}`));
+    });
+    if(rl.length) actLog('Pricing rules', tried + `${rl.length} change${rl.length===1?'':'s'}`, rl, b.label);
+  });
+}
+
+/* ---- Admin view ---- */
+let actRowsCache = [];
+function actRender(){
+  const user = $('actUser').value, action = $('actAction').value;
+  const q = $('actSearch').value.trim().toLowerCase();
+  const rows = actRowsCache.filter(r =>
+    (!user || r.u === user) && (!action || r.a === action) &&
+    (!q || [r.u, r.c, r.a, r.d, r.x].join(' ').toLowerCase().includes(q)));
+  $('actTable').innerHTML = `<thead><tr><th>Date &amp; time</th><th>User</th><th>Company</th><th>Action</th><th>Details</th></tr></thead><tbody>${
+    rows.map(r => {
+      const ch = String(r.x || '').trim();
+      const n = ch ? ch.split('\n').length : 0;
+      return `<tr>
+        <td style="white-space:nowrap">${esc(dmyTime(r.t))}</td>
+        <td>${esc(r.u)}${r.r === 'admin' ? '<span class="rolechip">admin</span>' : ''}</td>
+        <td>${esc(r.c || '')}</td>
+        <td style="white-space:nowrap">${esc(r.a)}</td>
+        <td>${esc(r.d || '')}${n ? `<details><summary>${n} line${n===1?'':'s'}</summary><div class="chg">${esc(ch)}</div></details>` : ''}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="5" style="color:var(--ink-soft)">Nothing matches.</td></tr>'
+  }</tbody>`;
+  return rows;
+}
+function actFillFilters(){
+  const keep = (sel, vals, first) => {
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">${first}</option>` + vals.map(v => `<option>${esc(v)}</option>`).join('');
+    if(vals.includes(cur)) sel.value = cur;
+  };
+  keep($('actUser'), [...new Set(actRowsCache.map(r => r.u))].sort(), 'Everyone');
+  keep($('actAction'), [...new Set(actRowsCache.map(r => r.a))].sort(), 'All actions');
+}
+async function actLoad(){
+  if(!isAdmin()){ $('actStatus').textContent = 'Only an admin can see the activity log.'; return; }
+  $('actStatus').textContent = 'Loading…';
+  try{
+    await actFlush();
+    const f = $('actFrom').value, t = $('actTo').value;
+    const r = await cloudCall('logs', { fromMs: f ? new Date(f + 'T00:00:00').getTime() : null,
+                                        toMs:   t ? new Date(t + 'T23:59:59.999').getTime() : null });
+    if(!r.ok){ $('actStatus').textContent = r.error || 'The cloud refused.'; return; }
+    actRowsCache = r.rows || [];
+    actFillFilters();
+    const shown = actRender();
+    $('actStatus').textContent = `${actRowsCache.length} entr${actRowsCache.length===1?'y':'ies'} in this date range${r.capped ? ' (newest ' + actRowsCache.length + ' only — narrow the dates to see older ones)' : ''}. ${shown.length !== actRowsCache.length ? shown.length + ' match the filters.' : ''}`;
+    if(r.sheetUrl){ $('actSheetLink').href = r.sheetUrl; $('actSheetLink').style.display = ''; }
+  }catch(e){
+    $('actStatus').textContent = e.message;
+  }
+}
+(function actWire(){
+  const d = new Date(); const p = n => String(n).padStart(2,'0');
+  const iso = x => `${x.getFullYear()}-${p(x.getMonth()+1)}-${p(x.getDate())}`;
+  $('actTo').value = iso(d);
+  const f = new Date(d); f.setDate(f.getDate() - 7); $('actFrom').value = iso(f);
+  $('actLoadBtn').onclick = actLoad;
+  ['actUser','actAction'].forEach(id => $(id).onchange = actRender);
+  $('actSearch').oninput = actRender;
+  $('actXlsxBtn').onclick = () => {
+    const rows = actRender();
+    if(!rows.length){ toast('Load the log first'); return; }
+    if(typeof XLSX === 'undefined'){ toast('Excel library not loaded — check the internet connection'); return; }
+    const aoa = [['Date & time','User','Role','Company','Action','Details','Changes','PC time']]
+      .concat(rows.map(r => [dmyTime(r.t), r.u, r.r, r.c, r.a, r.d, r.x, r.ct]));
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{wch:17},{wch:12},{wch:7},{wch:28},{wch:18},{wch:60},{wch:80},{wch:17}];
+    XLSX.utils.book_append_sheet(wb, ws, 'Activity');
+    XLSX.writeFile(wb, `activity-log-${dmy(iso(new Date()))}.xlsx`);
+  };
+  document.querySelector('.tab[data-tab="activity"]').addEventListener('click', () => { if(!actRowsCache.length) actLoad(); });
+})();
 
 /* ============================ LOOKUPS ============================ */
 /* Normalises the many ways the same spec gets written down, so a code off a
@@ -2266,6 +2552,9 @@ function exportXml(){
                         lines: supLines.length, rows: t.rows.length, taxable: t.taxable,
                         grand: t.grand, at: new Date().toISOString(), by: cloud.user || '' });
     save(); renderLog(); updateBar();
+    actLog(dupe ? 'XML made (again)' : 'XML made',
+      `${invno || '(no ref)'} · ${dmy($('h_date').value)} · ${sup.name} · ${t.rows.length} stock row${t.rows.length===1?'':'s'} · total ${money(t.grand)}${lastPdfName ? ' · from ' + lastPdfName : ''}`,
+      t.rows.map(r => `${r.item.name} — ${qtyFmt(r.qty)} ${r.unit} @ ${r.rate} = ${money(r.amount)}`));
   };
   const dupe = invno && exportLog.find(e => tight(e.invno) === tight(invno));
   if(dupe) askConfirm(`${invno} was already exported from ${c ? c.label : 'this company'}. Send it to Tally again?`, go); else go();
@@ -2279,6 +2568,7 @@ function exportCsv(){
   });
   const csv = rows.map(r => r.map(v => `"${String(v==null?'':v).replace(/"/g,'""')}"`).join(',')).join('\n');
   download(csv, `purchase-summary-${todayISO()}.csv`, 'text/csv');
+  actLog('Summary CSV made', `${$('h_invno').value.trim() || '(no ref)'} · ${t.rows.length} stock rows`);
 }
 function download(text, name, type){
   const blob = new Blob([text], {type});
@@ -2522,12 +2812,12 @@ function renderCompanies(){
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           ${isAct?'':`<button class="mini" data-usecompany="${esc(c.id)}">Switch to this</button>`}
-          <button class="mini danger" data-rmcompany="${esc(c.id)}">Delete</button>
+          <button class="mini danger admin-only" data-rmcompany="${esc(c.id)}">Delete</button>
         </div>
       </div>
       <div class="cocard-body">
-        <label class="fld">Label shown in the dropdown</label>
-        <input data-colabel="${esc(c.id)}" value="${esc(c.label)}" style="width:100%;max-width:420px;margin-bottom:10px">
+        <div class="admin-only"><label class="fld">Label shown in the dropdown</label>
+        <input data-colabel="${esc(c.id)}" value="${esc(c.label)}" style="width:100%;max-width:420px;margin-bottom:10px"></div>
         <table class="grid">
           <thead><tr><th>Supplier ledger name</th><th>GSTIN</th><th>State</th><th></th></tr></thead>
           <tbody>${c.suppliers.map(s => `<tr>
@@ -2598,7 +2888,7 @@ function renderLog(){
       <td>${esc(e.invno)}</td><td>${esc(dmy(e.date))}</td>
       <td class="num">${e.lines}</td><td class="num">${e.rows}</td>
       <td class="num">${money(e.taxable)}</td><td class="num">${money(e.grand)}</td>
-      <td>${new Date(e.at).toLocaleString('en-IN')}</td><td>${esc(e.by||'')}</td>
+      <td>${esc(dmyTime(e.at))}</td><td>${esc(e.by||'')}</td>
     </tr>`).join('') || '<tr><td colspan="8" style="color:var(--ink-soft)">Nothing exported for this company yet.</td></tr>'
   }</tbody>`;
 }
@@ -2645,6 +2935,8 @@ async function loadPdfFile(file){
     const text = await pdfToText(buf);
     $('pasteBox').value = text;
     readBill(`Read from ${file.name}`);
+    lastPdfName = file.name;
+    actLog('PDF read', `${file.name} · ${$('h_invno').value.trim() || 'no invoice no.'} · ${supLines.length} line${supLines.length===1?'':'s'}`);
   }catch(err){
     $('readNote').innerHTML = `<div class="note bad">${esc(err.message || 'That PDF could not be read.')}</div>`;
   }finally{
@@ -2871,7 +3163,9 @@ $('wsRestoreBtn').onclick = () => {
       askConfirm(`Replace the whole workspace with this backup? It has ${fixed.companies.length} compan${fixed.companies.length===1?'y':'ies'}. Everything currently here is discarded.`, () => {
         db = fixed; hydrate(); selectedItems.clear(); supLines = [];
         $('pasteBox').value = ''; $('readNote').innerHTML = '';
+        actBase = null;   // a restore is one event, not hundreds of item edits
         save(); renderAll(); toast('Workspace restored');
+        actLog('Workspace restored', `${f.name} · ${fixed.companies.length} compan${fixed.companies.length===1?'y':'ies'} · ${fixed.companies.reduce((n,c)=>n+c.items.length,0)} items`, undefined, '');
       });
     };
     rd.readAsText(f);
@@ -3317,7 +3611,7 @@ $('masterXlsxImportFile').onchange = e => {
     'masterXlsxPreview', 'Master list imported.');
 };
 
-$('clearLogBtn').onclick = () => askConfirm('Clear the export log for this company?', () => { exportLog = []; save(); renderLog(); updateBar(); });
+$('clearLogBtn').onclick = () => askConfirm('Clear the export log for this company?', () => { const n = exportLog.length; exportLog = []; save(); renderLog(); updateBar(); actLog('Export log cleared', `${n} entr${n===1?'y':'ies'} removed`); });
 $('exportXmlBtn').onclick = exportXml;
 $('exportCsvBtn').onclick = exportCsv;
 
