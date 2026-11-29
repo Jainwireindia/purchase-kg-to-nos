@@ -183,7 +183,7 @@ body.gated #hdrEyebrow{visibility:hidden}
 <div class="wrap">
 <header>
   <p class="eyebrow" id="hdrEyebrow">&nbsp;</p>
-  <h1>Purchase Bill Builder</h1>
+  <h1>Purchase Bill Builder <span id="appVer" style="font-size:12px;font-weight:400;color:var(--ink-soft);font-family:'IBM Plex Mono',monospace;letter-spacing:0"></span></h1>
   <p>Converts a supplier's KG-priced bill into a Tally purchase voucher, split by roll and sheet size.</p>
 </header>
 
@@ -520,6 +520,8 @@ function money(n){ return (r2(n)).toLocaleString('en-IN',{minimumFractionDigits:
 function qtyFmt(n){ const r=Math.round(n*1000)/1000; return String(r); }
 function num(v){ const n = parseFloat(String(v==null?'':v).replace(/,/g,'').trim()); return isNaN(n)?null:n; }
 function todayISO(){ const d=new Date(); return d.toISOString().slice(0,10); }
+function dmy(iso){ const m = String(iso||'').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : String(iso||''); }
+const APP_VERSION = '2.1.0';
 function isoToTally(iso){ return (iso||'').replace(/-/g,''); }
 function stamp(){
   const d = new Date(), p = n => String(n).padStart(2,'0');
@@ -1263,6 +1265,49 @@ function findItem(code){
    the bill. Strip the trailing width and retry, but only accept the result if
    that item really is a size-at-billing one, so an ordinary code can never be
    widened into matching the wrong item. */
+/* ============================ SPEC MATCH ============================ */
+/* Bills now print each item on its own line with the whole spec in the
+   description — "GI Sheet Mesh 65mm x 65mm x 4.8mm x 12ft x 5ft" — rather than
+   a shorthand code in the narration. The master may spell the same item
+   "Gi Sheet Weldmesh 65mm x 65mm x 4.8mm x 12ft x 5ft", "Gi Weldmesh ... 2.20mm
+   x 5ft" or "... 2.2mm x 5ft x 50ft". So when the name doesn't match as text,
+   read both as a spec — kind, metal, opening, gauge, height — and compare those
+   numbers. Only an unambiguous single hit is accepted; anything else falls back
+   to the usual "pick the Tally item" prompt. */
+function specOf(text){
+  const s = String(text||'').toLowerCase().replace(/[×✕]/g,'x');
+  const mm = Array.from(s.matchAll(/(\d+(?:\.\d+)?)\s*mm\b/g)).map(m => parseFloat(m[1]));
+  const ft = Array.from(s.matchAll(/(\d+(?:\.\d+)?)\s*(?:ft|feet|')/g)).map(m => parseFloat(m[1]));
+  if(mm.length < 3 || !ft.length) return null;
+  const fam = /diamond/.test(s) ? 'diamond' : /chain/.test(s) ? 'chainlink' : /sheet/.test(s) ? 'sheet' : 'roll';
+  const metal = /(^|[^a-z])ms([^a-z]|$)/.test(s) ? 'ms' : 'gi';
+  /* a sheet reads length then width (12ft x 5ft); a roll reads width then length (5ft x 50ft) */
+  const sheetLike = fam === 'sheet' || fam === 'diamond';
+  const h = sheetLike ? (ft.length > 1 ? ft[1] : ft[0]) : ft[0];
+  const l = sheetLike ? (ft.length > 1 ? ft[0] : null) : (ft.length > 1 ? ft[1] : null);
+  return { fam, metal, a:mm[0], b:mm[1], g:mm[2], h, l, alt: mm.length > 3 };
+}
+function findItemBySpec(desc){
+  const sp = specOf(desc);
+  if(!sp) return null;
+  const eq = (x,y) => Math.abs(x - y) < 0.001;
+  let cands = items.filter(it => {
+    const t = specOf(it.name);
+    return t && t.fam === sp.fam && t.metal === sp.metal && eq(t.a,sp.a) && eq(t.b,sp.b) && eq(t.g,sp.g) && eq(t.h,sp.h)
+        && (sp.l == null || t.l == null || eq(t.l,sp.l));
+  });
+  if(cands.length > 1){
+    const same = cands.filter(it => specOf(it.name).alt === sp.alt);   // "2.2mm / 2mm" lite names only match when the bill says so too
+    if(same.length) cands = same;
+  }
+  return cands.length === 1 ? cands[0] : null;
+}
+/* the number printed under an item on a one-item-per-line bill: "46", "46 pcs", "44 rolls" */
+function bareCount(narr){
+  const m = String(narr||'').trim().match(/^(\d+(?:\.\d+)?)\s*(?:pcs?|nos?|rolls?|sheets?|bundles?)?\.?$/i);
+  return m ? parseFloat(m[1]) : null;
+}
+
 function findItemForVariant(code){
   const direct = findItem(code);
   if(direct) return direct;
@@ -1403,13 +1448,31 @@ function splitLine(sl){
      dimension code would sit for a sized item. Try the description against
      the item master before ever asking the narration to look like a
      dimension code, so these lines never need one. */
-  const descItem = sl.desc ? findItem(sl.desc) : null;
+  const descItem = sl.desc ? (findItem(sl.desc) || findItemBySpec(sl.desc)) : null;
   const descRule = descItem ? (rules[descItem.cat] || rules.flat) : null;
   if(descItem && descRule && !descRule.dim){
     return dimlessSplit(amount, sl.kg, sl.desc, descItem, descRule);
   }
 
-  const variants = parseNarration(sl.narration);
+  let variants = parseNarration(sl.narration);
+  let direct = false;
+  /* One item to a line (the way the supplier bills now): the description names
+     the item and the narration is just its piece count. This is the same split
+     as before with a single width, so the rate, rounding and tie handling are
+     untouched — only the lookup differs. Old lines that pack two or three
+     widths into one narration still go through parseNarration above. */
+  if(!variants && descItem && descRule && descRule.dim){
+    const cnt = bareCount(sl.narration);
+    if(cnt == null || !(cnt > 0)){
+      out.issue = 'This item needs its piece count — the number printed under it on the bill.';
+      out.needCount = true;
+      return out;
+    }
+    const sp = specOf(sl.desc);
+    variants = [{ code: descItem.code, count: cnt, width: sp ? sp.h : (descItem.h != null ? Number(descItem.h) : null),
+                  length: sp && sp.l != null ? sp.l : null, item: descItem }];
+    direct = true;
+  }
   if(!variants){
     /* Not a dimension code and not a description already in the master —
        offer the same "map this" flow used for an unknown dimension code,
@@ -1424,7 +1487,7 @@ function splitLine(sl){
     return out;
   }
 
-  const resolved = variants.map(v => ({ ...v, item: findItemForVariant(v.code) }));
+  const resolved = variants.map(v => ({ ...v, item: v.item || findItemForVariant(v.code) }));
   resolved.forEach(v => { if(!v.item) out.unmapped.push({ code:v.code, width:v.width }); });
   if(out.unmapped.length) { out.issue = 'Some codes are not in the item master yet.'; out.rows = resolved; return out; }
 
@@ -1454,8 +1517,9 @@ function splitLine(sl){
             : (v.item.h != null ? Number(v.item.h)
             : (v.width != null ? Number(v.width) : null)));
     const l = ov.l != null ? Number(ov.l)
+            : (rl.sizeAtBilling && v.length != null ? Number(v.length)
             : (v.item.l != null ? Number(v.item.l)
-            : (rl.lengthFt != null ? Number(rl.lengthFt) : null));
+            : (rl.lengthFt != null ? Number(rl.lengthFt) : null)));
 
     if(h == null || !(h > 0) || l == null || !(l > 0)){
       if(rl.sizeAtBilling) missingDims.push(v.code);
@@ -1477,7 +1541,7 @@ function splitLine(sl){
   const totalSqft = resolved.reduce((s,v) => s + v.count * v.area, 0);
   if(!(totalSqft > 0)){ out.issue = 'Total sq.ft on this line works out to zero.'; return out; }
   const perSqft = amount / totalSqft;
-  out.totalSqft = totalSqft; out.perSqft = perSqft;
+  out.totalSqft = totalSqft; out.perSqft = perSqft; out.direct = direct;
 
   out.rows = resolved.map(v => {
     const rl = rules[v.item.cat] || rules.flat;
@@ -1914,6 +1978,12 @@ function renderLines(){
           </div>
         </div>`;
       }).join('');
+    } else if(sp.needCount){
+      inner += `<div class="map">
+          <h4>Piece count needed</h4>
+          <p>${esc(sl.desc)} — type the number of ${/sheet/i.test(sl.desc)?'sheets':'rolls'} printed under it on the bill.</p>
+          <div class="row"><div><label class="fld">Pieces</label><input class="dim" data-count="${i}" style="width:90px"></div></div>
+        </div>`;
     } else if(sp.issue){
       inner += `<div class="note bad">${esc(sp.issue)}</div>`;
     }
@@ -1959,7 +2029,7 @@ function renderLines(){
       <div class="line-head">
         <div>
           <div class="who">${esc(sl.sl||'')}. ${esc(sl.desc||'(no description)')}</div>
-          <div class="meta">${esc(sl.narration||'no narration')} ${blocked?'<span class="chip bad">needs attention</span>':'<span class="chip ok">ready</span>'}</div>
+          <div class="meta">${esc(sl.narration||'no narration')} ${blocked?'<span class="chip bad">needs attention</span>':'<span class="chip ok">ready</span>'}${sp.direct?'<span class="chip">one item · count from bill</span>':''}</div>
         </div>
         <div class="rt">
           ${sl.kg!=null?qtyFmt(sl.kg)+' KG':'—'} @ ${sl.rate!=null?money(sl.rate):'—'}<br>
@@ -1976,6 +2046,12 @@ function renderLines(){
 
   host.querySelectorAll('[data-rmline]').forEach(b => b.onclick = () => {
     supLines.splice(+b.dataset.rmline, 1); renderLines();
+  });
+  host.querySelectorAll('[data-count]').forEach(el => el.onchange = () => {
+    const sl = supLines[+el.dataset.count]; if(!sl) return;
+    const v = bareCount(el.value);
+    if(v == null || !(v > 0)){ toast('Type a number'); return; }
+    sl.narration = String(v); renderLines();
   });
   host.querySelectorAll('[data-dim]').forEach(el => el.onchange = () => {
     const [idx, code, field] = el.dataset.dim.split('|');
@@ -2519,7 +2595,7 @@ function renderLog(){
     <th class="num">Taxable</th><th class="num">Total</th><th>Exported</th><th>User</th>
   </tr></thead><tbody>${
     exportLog.map(e => `<tr>
-      <td>${esc(e.invno)}</td><td>${esc(e.date)}</td>
+      <td>${esc(e.invno)}</td><td>${esc(dmy(e.date))}</td>
       <td class="num">${e.lines}</td><td class="num">${e.rows}</td>
       <td class="num">${money(e.taxable)}</td><td class="num">${money(e.grand)}</td>
       <td>${new Date(e.at).toLocaleString('en-IN')}</td><td>${esc(e.by||'')}</td>
@@ -3246,6 +3322,7 @@ $('exportXmlBtn').onclick = exportXml;
 $('exportCsvBtn').onclick = exportCsv;
 
 $('h_date').value = todayISO();
+$('appVer').textContent = 'v' + APP_VERSION;
 load().then(cloudStart);
 </script>
 </body>
