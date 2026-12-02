@@ -180,6 +180,10 @@ body.gated #hdrEyebrow{visibility:hidden}
 body:not(.is-admin) .admin-only{display:none !important}
 .rolechip{font-family:'IBM Plex Mono',monospace;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;padding:2px 7px;border-radius:2px;margin-left:6px;vertical-align:middle;background:var(--weld-soft);color:var(--weld)}
 #actTable td{vertical-align:top}
+#batchBox .bt{margin:14px 0 4px;border:1px solid var(--line);border-radius:3px;background:var(--panel-2);padding:14px}
+#batchBox h4{font-family:'Space Grotesk',sans-serif;font-size:15px;margin:0 0 4px}
+#batchBox td{vertical-align:top}
+#batchBox .why{font-size:11.5px;color:var(--bad);line-height:1.45;margin-top:2px}
 #actTable details summary{cursor:pointer;color:var(--weld);font-size:11.5px}
 #actTable .chg{white-space:pre-wrap;font-family:'IBM Plex Mono',monospace;font-size:11px;line-height:1.5;margin-top:4px;max-width:560px}
 </style>
@@ -236,13 +240,14 @@ body:not(.is-admin) .admin-only{display:none !important}
 <!-- ============ CONVERT ============ -->
 <div class="panel open" id="tab-build">
   <div class="sub">Bill lines</div>
-  <p class="desc">Drop the bill PDF, or paste its goods table.</p>
+  <p class="desc">Drop one bill PDF to check it line by line, or several at once to make one combined Tally XML.</p>
 
   <div class="drop" id="pdfDrop">
-    <div class="big">Drop the invoice PDF here</div>
-    <div class="small">or click to choose a file · the PDF is read inside this page and never uploaded anywhere</div>
+    <div class="big">Drop one or more invoice PDFs here</div>
+    <div class="small">or click to choose · several at once go into one combined Tally XML · PDFs are read inside this page and never uploaded</div>
   </div>
-  <input type="file" id="pdfInput" accept="application/pdf,.pdf" style="display:none">
+  <input type="file" id="pdfInput" accept="application/pdf,.pdf" multiple style="display:none">
+  <div id="batchBox"></div>
 
   <textarea id="pasteBox" placeholder="…or paste the goods table here"></textarea>
   <div class="btnrow">
@@ -557,7 +562,7 @@ function dmyTime(v){
   return `${p(d.getDate())}-${p(d.getMonth()+1)}-${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 function dmy(iso){ const m = String(iso||'').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : String(iso||''); }
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 function isoToTally(iso){ return (iso||'').replace(/-/g,''); }
 function stamp(){
   const d = new Date(), p = n => String(n).padStart(2,'0');
@@ -802,6 +807,7 @@ async function switchCompany(id){
   hydrate();
   selectedItems.clear();       // selections hold items from the company we just left
   supLines = [];               // a half-converted bill must not carry across books
+  if(typeof batch !== 'undefined' && batch.length){ batch = []; renderBatch(); }
   $('pasteBox').value = ''; $('readNote').innerHTML = '';
   await save();
   renderAll();
@@ -1278,6 +1284,210 @@ function cloudStart(){
   });
 
   if(cloudOn()) cloudCheck({ startup:true });
+}
+
+/* ============================ BATCH: MANY PDFs, ONE XML ============================
+   Several PDFs dropped together are each read and checked exactly as a single
+   bill would be — same reader, same split, same tie to the bill's own totals —
+   and every bill that passes goes into ONE Tally import file, one voucher per
+   bill. A bill that needs attention is held back and can be opened in the
+   normal editor to fix (map an item, type a count); "Recheck all" then picks
+   the fix up, since mappings are saved to the item master.
+
+   Each bill picks its own supplier when the seller's GSTIN on the PDF matches
+   one of this company's suppliers; otherwise the supplier selected at the top
+   is used. The single-bill editor is put back exactly as it was after a check. */
+let batch = [];   // { id, name, text, status:'ready'|'dupe'|'problem', why[], include, invno, date, grand, taxable, rows[], voucher, supId, supName }
+
+const GSTIN_RE = /\b\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b/g;
+
+async function batchLoad(files){
+  const drop = $('pdfDrop');
+  drop.classList.add('busy');
+  const got = [];
+  try{
+    for(let i = 0; i < files.length; i++){
+      drop.querySelector('.big').textContent = `Reading ${i+1} of ${files.length}: ${files[i].name}…`;
+      try{
+        const text = await pdfToText(await files[i].arrayBuffer());
+        got.push({ id: uid('bill'), name: files[i].name, text });
+      }catch(err){
+        got.push({ id: uid('bill'), name: files[i].name, text: '', readError: err.message || 'That PDF could not be read.' });
+      }
+    }
+  }finally{
+    drop.classList.remove('busy','drag');
+    drop.querySelector('.big').textContent = 'Drop one or more invoice PDFs here';
+  }
+  // the same file dropped twice is read once
+  got.forEach(g => { if(!batch.some(b => b.name === g.name && b.text === g.text)) batch.push(g); });
+  batchCheckAll(true);
+  const ok = batch.filter(b => b.status === 'ready').length;
+  actLog('PDFs read (batch)', `${got.length} PDF${got.length===1?'':'s'} · ${ok} ready`, got.map(g => {
+    const b = batch.find(x => x.id === g.id) || g;
+    return `${g.name} · ${b.invno || 'no invoice no.'} · ${b.status === 'problem' ? 'needs attention: ' + (b.why||[]).join('; ') : b.status === 'dupe' ? 'already exported' : 'ready'}`;
+  }));
+  $('batchBox').scrollIntoView({ behavior:'smooth', block:'start' });
+}
+
+/* Checks every bill in the batch against the current item master, settings
+   and export log. keepChoice: leave the user's ticks alone where still valid. */
+function batchCheckAll(fresh){
+  const c = activeCompany(); if(!c) return;
+  const keep = {
+    paste: $('pasteBox').value, note: $('readNote').innerHTML, lines: supLines, pdf: lastPdfName,
+    hdr: ['h_invno','h_date','h_cgst','h_sgst','h_round','h_grand','h_kg'].map(k => $(k).value),
+    sup: c.activeSupplierId
+  };
+  const seen = {};
+  try{
+    batch.forEach(b => {
+      const prevInclude = b.include, prevStatus = b.status;
+      batchCheckOne(b, c);
+      const k = tight(b.invno);
+      if(k && b.status !== 'problem'){
+        if(seen[k]){ b.status = 'problem'; b.why = [`Same invoice no. as ${seen[k]} in this batch`]; b.voucher = null; }
+        else seen[k] = b.name;
+      }
+      b.include = b.status === 'ready' ? (fresh || prevStatus !== 'ready' ? true : prevInclude !== false)
+                : b.status === 'dupe'  ? (!fresh && prevStatus === 'dupe' ? !!prevInclude : false)
+                : false;
+    });
+  } finally {
+    c.activeSupplierId = keep.sup;
+    $('pasteBox').value = keep.paste; $('readNote').innerHTML = keep.note; lastPdfName = keep.pdf;
+    ['h_invno','h_date','h_cgst','h_sgst','h_round','h_grand','h_kg'].forEach((k,i) => $(k).value = keep.hdr[i]);
+    supLines = keep.lines;
+    renderLines();
+  }
+  renderBatch();
+}
+
+function batchCheckOne(b, c){
+  b.why = []; b.voucher = null; b.rows = [];
+  if(b.readError){ b.status = 'problem'; b.why = [b.readError]; return; }
+  readHeaderBits(b.text);
+  supLines = readPaste(b.text);
+  b.invno = $('h_invno').value.trim(); b.date = $('h_date').value;
+
+  const gst = (b.text.toUpperCase().match(GSTIN_RE) || []);
+  const bySup = c.suppliers.find(s => s.gstin && gst.includes(String(s.gstin).trim().toUpperCase()));
+  c.activeSupplierId = bySup ? bySup.id : (b.supId && c.suppliers.some(s => s.id === b.supId) ? b.supId : c.activeSupplierId);
+  const sup = activeSupplier();
+  b.supId = sup ? sup.id : null; b.supName = sup ? sup.name : '';
+
+  if(!supLines.length){ b.status = 'problem'; b.why = ['No bill lines found in this PDF']; return; }
+  computeAll();
+  const t = totals();
+  b.grand = t.grand; b.taxable = t.taxable;
+
+  const why = [];
+  if(!b.invno) why.push('No invoice number found');
+  const bad = supLines.filter(sl => sl.split && sl.split.issue);
+  bad.slice(0, 3).forEach(sl => why.push(`Line ${sl.sl} ${sl.desc || ''}: ${sl.split.unmapped && sl.split.unmapped.length ? 'item not in the master (' + sl.split.unmapped.map(u => u.code).join(', ') + ')' : sl.split.issue}`));
+  if(bad.length > 3) why.push(`…and ${bad.length - 3} more line${bad.length-3===1?'':'s'}`);
+  if(!bad.length){
+    const cg = num($('h_cgst').value), sg = num($('h_sgst').value), gr = num($('h_grand').value), ro = num($('h_round').value) || 0;
+    if(cg != null && sg != null && gr != null){
+      const stated = r2(gr - cg - sg - ro);
+      if(Math.abs(stated - t.taxable) >= 0.005) why.push(`Lines add to ₹${money(t.taxable)} but the bill's taxable value is ₹${money(stated)}`);
+    }
+  }
+  settingsProblems().forEach(p => why.push(p));
+  if(sup && sup.gstin && gst.length && !gst.includes(String(sup.gstin).trim().toUpperCase()))
+    why.push(`The seller's GSTIN on the bill isn't ${sup.name}'s (${sup.gstin})`);
+  if(settings.gstin && gst.length && !gst.includes(String(settings.gstin).trim().toUpperCase()))
+    why.push(`The bill isn't addressed to this company's GSTIN (${settings.gstin})`);
+
+  if(why.length){ b.status = 'problem'; b.why = why; return; }
+  b.rows = t.rows.map(r => `${r.item.name} — ${qtyFmt(r.qty)} ${r.unit} @ ${r.rate} = ${money(r.amount)}`);
+  b.rowCount = t.rows.length;
+  b.voucher = buildVoucher();
+  b.status = exportLog.some(e => tight(e.invno) === tight(b.invno)) ? 'dupe' : 'ready';
+}
+
+function renderBatch(){
+  const host = $('batchBox');
+  if(!batch.length){ host.innerHTML = ''; return; }
+  const c = activeCompany();
+  const ready = batch.filter(b => b.status === 'ready').length;
+  const dupes = batch.filter(b => b.status === 'dupe').length;
+  const probs = batch.filter(b => b.status === 'problem').length;
+  const ticked = batch.filter(b => b.include && b.voucher);
+  const sum = ticked.reduce((s,b) => s + (b.grand||0), 0);
+  host.innerHTML = `<div class="bt">
+    <h4>${batch.length} bills dropped together</h4>
+    <p class="desc" style="margin:0 0 10px">${ready} ready${dupes ? ` · ${dupes} already exported` : ''}${probs ? ` · <span style="color:var(--bad)">${probs} need attention</span>` : ''} · going into <b>${esc(c ? c.label : '')}</b>. Ticked bills go into one Tally XML.${probs ? ' Open a bill that needs attention to fix it below, then press <b>Recheck all</b>.' : ''}</p>
+    <div class="scroll"><table class="grid">
+      <thead><tr><th></th><th>PDF</th><th>Invoice</th><th>Date</th><th>Supplier</th><th class="num">Rows</th><th class="num">Total</th><th>Status</th><th></th></tr></thead>
+      <tbody>${batch.map(b => `<tr>
+        <td><input type="checkbox" data-binc="${b.id}" ${b.include ? 'checked' : ''} ${b.voucher ? '' : 'disabled'}></td>
+        <td style="max-width:220px;word-break:break-all">${esc(b.name)}</td>
+        <td style="white-space:nowrap">${esc(b.invno || '—')}</td>
+        <td style="white-space:nowrap">${esc(b.date ? dmy(b.date) : '')}</td>
+        <td>${esc(b.supName || '')}</td>
+        <td class="num">${b.voucher ? b.rowCount : ''}</td>
+        <td class="num">${b.grand != null ? money(b.grand) : ''}</td>
+        <td>${b.status === 'ready' ? '<span class="chip ok">ready</span>'
+             : b.status === 'dupe' ? '<span class="chip warn">already exported</span>'
+             : '<span class="chip bad">needs attention</span>' + b.why.map(w => `<div class="why">${esc(w)}</div>`).join('')}</td>
+        <td style="white-space:nowrap"><button class="mini" data-bopen="${b.id}">Open</button> <button class="mini danger" data-brm="${b.id}">✕</button></td>
+      </tr>`).join('')}</tbody>
+    </table></div>
+    <div class="btnrow">
+      <button class="primary" id="batchXmlBtn" ${ticked.length ? '' : 'disabled'}>Download one Tally XML (${ticked.length} bill${ticked.length===1?'':'s'}${ticked.length ? ' · ₹' + money(sum) : ''})</button>
+      <button id="batchRecheckBtn">Recheck all</button>
+      <button class="danger" id="batchClearBtn">Clear batch</button>
+    </div>
+  </div>`;
+  host.querySelectorAll('[data-binc]').forEach(cb => cb.onchange = () => {
+    const b = batch.find(x => x.id === cb.dataset.binc); if(b){ b.include = cb.checked; renderBatch(); }
+  });
+  host.querySelectorAll('[data-bopen]').forEach(btn => btn.onclick = () => batchOpen(btn.dataset.bopen));
+  host.querySelectorAll('[data-brm]').forEach(btn => btn.onclick = () => {
+    batch = batch.filter(x => x.id !== btn.dataset.brm); renderBatch();
+  });
+  $('batchXmlBtn').onclick = batchExport;
+  $('batchRecheckBtn').onclick = () => { batchCheckAll(false); toast('Rechecked against the current item master and settings'); };
+  $('batchClearBtn').onclick = () => askConfirm(`Clear all ${batch.length} bills from the batch? Nothing is exported.`, () => { batch = []; renderBatch(); });
+}
+
+// Loads one bill of the batch into the normal editor below, to fix or check it.
+function batchOpen(id){
+  const b = batch.find(x => x.id === id); if(!b) return;
+  if(b.readError){ toast(b.readError); return; }
+  const c = activeCompany();
+  if(b.supId && c.suppliers.some(s => s.id === b.supId)){ c.activeSupplierId = b.supId; save(); renderWorkspace(); }
+  $('pasteBox').value = b.text;
+  lastPdfName = b.name;
+  readBill(`Read from ${b.name}`);
+  $('readNote').innerHTML += `<div class="note">This is <b>${esc(b.name)}</b> from the batch. Fix anything marked below — mappings are saved to the item master — then press <b>Recheck all</b> in the batch box. You can also export just this bill with the button at the bottom.</div>`;
+  $('lines').scrollIntoView({ behavior:'smooth', block:'start' });
+}
+
+function batchExport(){
+  batchCheckAll(false);   // rebuild every voucher from the master and settings as they are now
+  const sel = batch.filter(b => b.include && b.voucher);
+  if(!sel.length){ toast('No ticked bills are ready'); return; }
+  const c = activeCompany();
+  const tag = (c ? c.label : '').replace(/[^A-Za-z0-9]+/g,'-').replace(/^-|-$/g,'');
+  const go = () => {
+    download(xmlEnvelope(sel.map(b => b.voucher)), `purchase-${tag?tag+'-':''}${sel.length}-bills-${dmy(todayISO())}.xml`, 'application/xml');
+    const at = new Date().toISOString();
+    sel.forEach(b => {
+      const again = b.status === 'dupe';
+      exportLog.unshift({ invno: b.invno, date: b.date || todayISO(), lines: b.rowCount, rows: b.rowCount,
+                          taxable: b.taxable, grand: b.grand, at, by: cloud.user || '', batch: sel.length });
+      actLog(again ? 'XML made (again)' : 'XML made',
+        `${b.invno} · ${dmy(b.date)} · ${b.supName} · ${b.rowCount} stock row${b.rowCount===1?'':'s'} · total ${money(b.grand)} · from ${b.name} · batch of ${sel.length}`, b.rows);
+    });
+    save(); renderLog(); updateBar();
+    batchCheckAll(false);   // exported bills now show as already exported and untick
+    toast(`${sel.length} bill${sel.length===1?'':'s'} in one XML — import it in Tally once.`);
+  };
+  const dupes = sel.filter(b => b.status === 'dupe');
+  if(dupes.length) askConfirm(`${dupes.map(b => b.invno).join(', ')} ${dupes.length===1?'was':'were'} already exported. Send ${dupes.length===1?'it':'them'} to Tally again with the rest?`, go);
+  else go();
 }
 
 /* ============================ ACTIVITY LOG ============================
@@ -2438,7 +2648,27 @@ function ledgerEntry(name, amount, side, extra, isParty){
 </LEDGERENTRIES.LIST>`;
 }
 
-function buildXml(){
+function buildXml(){ return xmlEnvelope([buildVoucher()]); }
+/* One Tally import file can carry any number of vouchers — each is its own
+   TALLYMESSAGE inside the same REQUESTDATA. */
+function xmlEnvelope(vouchers){
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<ENVELOPE>
+<HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
+<BODY>
+<IMPORTDATA>
+<REQUESTDESC>
+<REPORTNAME>Vouchers</REPORTNAME>
+<STATICVARIABLES><SVCURRENTCOMPANY>${esc(settings.company)}</SVCURRENTCOMPANY></STATICVARIABLES>
+</REQUESTDESC>
+<REQUESTDATA>
+${vouchers.join('\n')}
+</REQUESTDATA>
+</IMPORTDATA>
+</BODY>
+</ENVELOPE>`;
+}
+function buildVoucher(){
   const t = totals();
   const sup = activeSupplier() || { name:'', gstin:'', state:settings.state };
   const date = isoToTally($('h_date').value || todayISO());
@@ -2519,22 +2749,7 @@ ${led}
 ${inv}
 </VOUCHER>
 </TALLYMESSAGE>`;
-
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<ENVELOPE>
-<HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
-<BODY>
-<IMPORTDATA>
-<REQUESTDESC>
-<REPORTNAME>Vouchers</REPORTNAME>
-<STATICVARIABLES><SVCURRENTCOMPANY>${esc(settings.company)}</SVCURRENTCOMPANY></STATICVARIABLES>
-</REQUESTDESC>
-<REQUESTDATA>
-${voucher}
-</REQUESTDATA>
-</IMPORTDATA>
-</BODY>
-</ENVELOPE>`;
+  return voucher;
 }
 
 function exportXml(){
@@ -2941,18 +3156,21 @@ async function loadPdfFile(file){
     $('readNote').innerHTML = `<div class="note bad">${esc(err.message || 'That PDF could not be read.')}</div>`;
   }finally{
     drop.classList.remove('busy','drag');
-    drop.querySelector('.big').textContent = 'Drop the invoice PDF here';
+    drop.querySelector('.big').textContent = 'Drop one or more invoice PDFs here';
   }
 }
 $('pdfDrop').onclick = () => $('pdfInput').click();
-$('pdfInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; loadPdfFile(f); };
+$('pdfInput').onchange = e => { const fs = [...(e.target.files||[])]; e.target.value = ''; takePdfs(fs); };
+function takePdfs(files){
+  const pdfs = files.filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
+  if(!pdfs.length){ $('readNote').innerHTML = '<div class="note bad">No PDF in what was dropped. Drop the invoice PDFs, or paste the goods table below.</div>'; return; }
+  if(pdfs.length === 1) loadPdfFile(pdfs[0]); else batchLoad(pdfs);
+}
 $('pdfDrop').ondragover = e => { e.preventDefault(); $('pdfDrop').classList.add('drag'); };
 $('pdfDrop').ondragleave = () => $('pdfDrop').classList.remove('drag');
 $('pdfDrop').ondrop = e => {
   e.preventDefault(); $('pdfDrop').classList.remove('drag');
-  const f = [...(e.dataTransfer.files||[])].find(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
-  if(f) loadPdfFile(f);
-  else $('readNote').innerHTML = '<div class="note bad">No PDF in what was dropped. Drop the invoice PDF, or paste the goods table below.</div>';
+  takePdfs([...(e.dataTransfer.files||[])]);
 };
 
 $('addLineBtn').onclick = () => {
