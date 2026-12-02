@@ -180,6 +180,13 @@ body.gated #hdrEyebrow{visibility:hidden}
 body:not(.is-admin) .admin-only{display:none !important}
 .rolechip{font-family:'IBM Plex Mono',monospace;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;padding:2px 7px;border-radius:2px;margin-left:6px;vertical-align:middle;background:var(--weld-soft);color:var(--weld)}
 #actTable td{vertical-align:top}
+#partyBox .pgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-bottom:6px}
+#partyBox .pcard{border:1px solid var(--line);border-radius:3px;padding:12px 14px;background:var(--panel-2)}
+#partyBox .ph{font-family:'IBM Plex Mono',monospace;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-soft);margin-bottom:4px}
+#partyBox .pn{font-weight:600;font-size:14px}
+#partyBox .pa{font-size:12.5px;line-height:1.5;margin:3px 0}
+#partyBox .pm{font-size:11.5px;color:var(--ink-soft);margin-top:3px}
+.supaddr{width:240px;min-height:52px;font-size:12px;resize:vertical}
 #batchBox .bt{margin:14px 0 4px;border:1px solid var(--line);border-radius:3px;background:var(--panel-2);padding:14px}
 #batchBox h4{font-family:'Space Grotesk',sans-serif;font-size:15px;margin:0 0 4px}
 #batchBox td{vertical-align:top}
@@ -268,6 +275,7 @@ body:not(.is-admin) .admin-only{display:none !important}
     <div><label class="fld">Total KG on the bill</label><input id="h_kg"></div>
   </div>
 
+  <div id="partyBox"></div>
   <div id="lines" style="margin-top:18px"></div>
   <div id="grandTotals"></div>
 </div>
@@ -355,10 +363,19 @@ body:not(.is-admin) .admin-only{display:none !important}
     <div><label class="fld">Your state</label><input id="s_state"></div>
     <div><label class="fld">Voucher type</label><input id="s_vtype"></div>
     <div><label class="fld">Godown</label><input id="s_godown"></div>
+    <div><label class="fld">GST registration name in Tally</label><input id="s_gstRegName" placeholder="blank = your state + &quot; Registration&quot;, e.g. Kerala Registration"></div>
     <div><label class="fld">Sheet &amp; roll weldmesh billed by</label><select id="s_billMode">
       <option value="count">Pieces / rolls</option>
       <option value="sqft">Sq.ft</option>
     </select></div>
+  </div>
+
+  <div class="sub">Your company as consignee (ship to)</div>
+  <p class="desc">Each bill's own "Consignee (Ship to)" block is used when the PDF has one. These fill in for a bill typed or pasted by hand.</p>
+  <div class="grid2">
+    <div><label class="fld">Name</label><input id="s_shipName" placeholder="JAIN WIRE NETTING CORPORATION"></div>
+    <div><label class="fld">Pincode</label><input id="s_shipPincode"></div>
+    <div style="grid-column:1/-1"><label class="fld">Address (one line per row)</label><textarea id="s_shipAddress" style="min-height:70px"></textarea></div>
   </div>
 
   <div class="sub">Purchase ledgers — 18%</div>
@@ -562,7 +579,7 @@ function dmyTime(v){
   return `${p(d.getDate())}-${p(d.getMonth()+1)}-${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 function dmy(iso){ const m = String(iso||'').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : String(iso||''); }
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 function isoToTally(iso){ return (iso||'').replace(/-/g,''); }
 function stamp(){
   const d = new Date(), p = n => String(n).padStart(2,'0');
@@ -1309,8 +1326,8 @@ async function batchLoad(files){
     for(let i = 0; i < files.length; i++){
       drop.querySelector('.big').textContent = `Reading ${i+1} of ${files.length}: ${files[i].name}…`;
       try{
-        const text = await pdfToText(await files[i].arrayBuffer());
-        got.push({ id: uid('bill'), name: files[i].name, text });
+        const r = await pdfRead(await files[i].arrayBuffer());
+        got.push({ id: uid('bill'), name: files[i].name, text: r.text, parties: r.parties });
       }catch(err){
         got.push({ id: uid('bill'), name: files[i].name, text: '', readError: err.message || 'That PDF could not be read.' });
       }
@@ -1335,7 +1352,7 @@ async function batchLoad(files){
 function batchCheckAll(fresh){
   const c = activeCompany(); if(!c) return;
   const keep = {
-    paste: $('pasteBox').value, note: $('readNote').innerHTML, lines: supLines, pdf: lastPdfName,
+    paste: $('pasteBox').value, note: $('readNote').innerHTML, lines: supLines, pdf: lastPdfName, parties: billParties,
     hdr: ['h_invno','h_date','h_cgst','h_sgst','h_round','h_grand','h_kg'].map(k => $(k).value),
     sup: c.activeSupplierId
   };
@@ -1355,11 +1372,13 @@ function batchCheckAll(fresh){
     });
   } finally {
     c.activeSupplierId = keep.sup;
+    billParties = keep.parties;
     $('pasteBox').value = keep.paste; $('readNote').innerHTML = keep.note; lastPdfName = keep.pdf;
     ['h_invno','h_date','h_cgst','h_sgst','h_round','h_grand','h_kg'].forEach((k,i) => $(k).value = keep.hdr[i]);
     supLines = keep.lines;
     renderLines();
   }
+  if(batch.some(b => b.filledSup)){ batch.forEach(b => delete b.filledSup); save(); renderCompanies(); }
   renderBatch();
 }
 
@@ -1368,6 +1387,8 @@ function batchCheckOne(b, c){
   if(b.readError){ b.status = 'problem'; b.why = [b.readError]; return; }
   readHeaderBits(b.text);
   supLines = readPaste(b.text);
+  $('pasteBox').value = b.text;
+  billParties = b.parties ? Object.assign({ text: b.text }, b.parties) : null;
   b.invno = $('h_invno').value.trim(); b.date = $('h_date').value;
 
   const gst = (b.text.toUpperCase().match(GSTIN_RE) || []);
@@ -1375,6 +1396,7 @@ function batchCheckOne(b, c){
   c.activeSupplierId = bySup ? bySup.id : (b.supId && c.suppliers.some(s => s.id === b.supId) ? b.supId : c.activeSupplierId);
   const sup = activeSupplier();
   b.supId = sup ? sup.id : null; b.supName = sup ? sup.name : '';
+  if(b.parties && fillSupplierFromBill(sup, b.parties.seller)) b.filledSup = true;
 
   if(!supLines.length){ b.status = 'problem'; b.why = ['No bill lines found in this PDF']; return; }
   computeAll();
@@ -1459,6 +1481,7 @@ function batchOpen(id){
   const c = activeCompany();
   if(b.supId && c.suppliers.some(s => s.id === b.supId)){ c.activeSupplierId = b.supId; save(); renderWorkspace(); }
   $('pasteBox').value = b.text;
+  billParties = b.parties ? Object.assign({ text: b.text }, b.parties) : null;
   lastPdfName = b.name;
   readBill(`Read from ${b.name}`);
   $('readNote').innerHTML += `<div class="note">This is <b>${esc(b.name)}</b> from the batch. Fix anything marked below — mappings are saved to the item master — then press <b>Recheck all</b> in the batch box. You can also export just this bill with the button at the bottom.</div>`;
@@ -1559,7 +1582,7 @@ function actSnap(){
 }
 const ACT_ITEM_FIELDS = { code:'Code', name:'Tally item', cat:'Category', unit:'Unit', h:'Height ft', l:'Length ft',
   bundle:'Bundle kg', hsn:'HSN', gst:'GST %', variants:'Bill names' };
-const ACT_SUP_FIELDS = { name:'Ledger name', gstin:'GSTIN', state:'State' };
+const ACT_SUP_FIELDS = { name:'Ledger name', gstin:'GSTIN', state:'State', address:'Address', pincode:'Pincode' };
 function actVal(v){
   if(v == null || v === '') return '(blank)';
   return typeof v === 'object' ? JSON.stringify(v) : String(v);
@@ -2302,6 +2325,208 @@ async function pdfToText(buf){
   return out.join('\n');
 }
 
+/* ============================ PARTY DETAILS FROM THE BILL ============================
+   The bill prints the seller's block at the top and, side by side, the
+   "Buyer (Bill to)" and "Consignee (Ship to)" blocks. Plain text runs those two
+   columns together, so they are read from the PDF's own x positions: the
+   "Consignee" heading marks where the second column starts and "Invoice No."
+   where the third starts. What comes out is used for the voucher's address,
+   pincode, state and GSTIN when the masters don't have them. */
+function pdfJoin(fr){
+  fr = fr.slice().sort((a,b) => a.x - b.x);
+  let s = '', end = null;
+  fr.forEach(f => {
+    if(end !== null && f.x - end > f.size * 0.28) s += ' ';
+    s += f.s; end = f.x + f.s.length * f.size * 0.5;
+  });
+  return s.replace(/\s+/g,' ').trim();
+}
+function pdfRows(frags){
+  const fr = frags.slice().sort((a,b) => (b.y - a.y) || (a.x - b.x));
+  const rows = []; let cur = [], cy = null;
+  fr.forEach(f => {
+    if(cy !== null && Math.abs(f.y - cy) > 2.0){ rows.push(cur); cur = []; }
+    cur.push(f); cy = f.y;
+  });
+  if(cur.length) rows.push(cur);
+  return rows.map(r => ({ frags: r, text: pdfJoin(r) })).filter(r => r.text);
+}
+const PHONE_RE = /,?\s*(?:\+?91[\s-]?)?\b[6-9]\d{9}\b/g;
+function partyBlock(lines){
+  lines = lines.map(l => l.trim()).filter(Boolean);
+  if(!lines.length) return null;
+  const all = lines.join('\n');
+  const gst = (all.toUpperCase().match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b/) || [])[0] || '';
+  const st = all.match(/State\s*Name\s*:?\s*([A-Za-z][A-Za-z .&]*?)\s*,?\s*Code\b/i) || all.match(/State\s*:\s*([A-Za-z][A-Za-z .&]*)/i);
+  const addr = [];
+  for(let i = 1; i < lines.length; i++){
+    const l = lines[i];
+    if(/^(State\s*Name|GSTIN|PAN|Company'?s\s*PAN|CIN|Contact|E-?Mail|Place\s*of\s*Supply|Pin\s*Code)/i.test(l)) break;
+    const clean = l.replace(PHONE_RE, '').replace(/\s*,\s*$/,'').trim();
+    if(clean) addr.push(clean);
+  }
+  const pinM = addr.join(' ').match(/\b(\d{6})\b/) || all.match(/Pin\s*Code\s*:?\s*(\d{6})/i);
+  return { name: lines[0], address: addr, pincode: pinM ? pinM[1] : '', state: st ? st[1].trim() : '', gstin: gst };
+}
+function pdfParties(streamFrags){
+  const out = { seller:null, billTo:null, shipTo:null };
+  for(const frags of streamFrags){
+    const rows = pdfRows(frags);
+    // seller: the block under "Tax Invoice" at the top of the page
+    if(!out.seller){
+      const t = rows.findIndex(r => /^(Tax\s*Invoice|Invoice)\b/i.test(r.text));
+      if(t >= 0 && rows[t+1]){
+        const blk = [];
+        for(let i = t+1; i < rows.length && blk.length < 10; i++){
+          if(/^(Dispatch\s*From|Buyer|Consignee)/i.test(rows[i].text)) break;
+          blk.push(rows[i].text);
+        }
+        const p = partyBlock(blk);
+        if(p && p.gstin) out.seller = p;
+      }
+    }
+    const h = rows.findIndex(r => /Buyer\s*\(\s*Bill\s*to\s*\)/i.test(r.text));
+    if(h < 0) continue;
+    const hx = re => { const f = rows[h].frags.find(f => re.test(f.s)); return f ? f.x : null; };
+    const xBuyer = hx(/Buyer/i);
+    const xCons = hx(/Consignee/i);
+    const xInv = hx(/Invoice/i);
+    const colA = [], colB = [];
+    for(let i = h+1; i < rows.length; i++){
+      if(/^(Place\s*of\s*Supply|e-?Invoice|IRN|Sl\b|Description)/i.test(rows[i].text)) break;
+      const a = [], b = [];
+      rows[i].frags.forEach(f => {
+        if(xCons != null && f.x >= xCons - 2){ if(xInv == null || f.x < xInv - 2) b.push(f); }
+        else if(xBuyer == null || f.x >= xBuyer - 40) a.push(f);
+      });
+      if(a.length) colA.push(pdfJoin(a));
+      if(b.length) colB.push(pdfJoin(b));
+    }
+    out.billTo = partyBlock(colA);
+    out.shipTo = xCons != null ? partyBlock(colB) : null;
+    break;
+  }
+  // Tally's own purchase print: "Consignee (Ship to)" and "Supplier (Bill from)" one under the other
+  if(!out.shipTo || !out.billTo){
+    for(const frags of streamFrags){
+      const rows = pdfRows(frags).map(r => r.text);
+      const grab = re => {
+        const i = rows.findIndex(t => re.test(t)); if(i < 0) return null;
+        const blk = [];
+        for(let k = i+1; k < rows.length && blk.length < 8; k++){
+          if(/^(Supplier|Buyer|Consignee|Sl\b|Description|Dispatch)/i.test(rows[k])) break;
+          blk.push(rows[k]);
+        }
+        return partyBlock(blk);
+      };
+      if(!out.shipTo) out.shipTo = grab(/^Consignee\s*\(\s*Ship\s*to\s*\)\s*$/i);
+      const sb = grab(/^Supplier\s*\(\s*Bill\s*from\s*\)\s*$/i);
+      if(sb && sb.gstin) out.seller = sb;
+    }
+  }
+  const own = (out.billTo && out.billTo.gstin) || (out.shipTo && out.shipTo.gstin) || '';
+  if(out.seller && (/invoice/i.test(out.seller.name) || (own && out.seller.gstin === own))) out.seller = null;
+  return out;
+}
+async function pdfRead(buf){
+  if(typeof DecompressionStream === 'undefined'){
+    throw new Error('This browser cannot unpack PDF files. Copy the goods table out of the PDF and paste it instead.');
+  }
+  const streams = await pdfTextStreams(buf);
+  if(!streams.length){
+    throw new Error("No text found in that PDF — it may be a scan or a photo rather than a generated invoice. Copy the goods table out of it and paste it instead.");
+  }
+  const fr = streams.map(st => pdfFragments(st));
+  const out = [];
+  fr.forEach(f => pdfLines(f).forEach(l => out.push(l)));
+  let parties = null;
+  try{ parties = pdfParties(fr); }catch(e){ parties = null; }
+  return { text: out.join('\n'), parties };
+}
+
+/* What goes into the voucher for both sides. The supplier's own master wins
+   (it's what's in Tally); the bill fills what the master leaves blank. For our
+   own side the bill's "Consignee (Ship to)" wins, because the delivery point
+   changes from bill to bill; Settings cover a bill typed in by hand. */
+let billParties = null;   // { text, seller, billTo, shipTo } for the bill in the editor
+function partiesNow(){
+  return billParties && billParties.text === $('pasteBox').value ? billParties : null;
+}
+function splitAddr(v){ return Array.isArray(v) ? v.filter(Boolean) : String(v||'').split(/\r?\n/).map(x => x.trim()).filter(Boolean); }
+function voucherParties(){
+  const bp = partiesNow() || {};
+  const sup = activeSupplier() || { name:'', gstin:'', state:settings.state };
+  const seller = sellerIs(sup, bp.seller) ? bp.seller : null;
+  const supAddr = splitAddr(sup.address);
+  const ship = bp.shipTo || bp.billTo || null;
+  const setAddr = splitAddr(settings.shipAddress);
+  return {
+    sup: {
+      name: sup.name || '', gstin: sup.gstin || (seller ? seller.gstin : ''),
+      state: sup.state || (seller && seller.state) || settings.state || '',
+      address: supAddr.length ? supAddr : (seller ? seller.address : []),
+      pincode: sup.pincode || (seller ? seller.pincode : ''),
+      from: { address: supAddr.length ? 'supplier master' : (seller && seller.address.length ? 'bill' : ''),
+              pincode: sup.pincode ? 'supplier master' : (seller && seller.pincode ? 'bill' : '') }
+    },
+    ship: {
+      name: (ship && ship.name) || settings.shipName || settings.company || '',
+      gstin: (ship && ship.gstin) || settings.gstin || '',
+      state: (ship && ship.state) || settings.state || '',
+      address: ship && ship.address.length ? ship.address : setAddr,
+      pincode: (ship && ship.pincode) || settings.shipPincode || '',
+      from: ship ? 'bill' : (setAddr.length ? 'settings' : '')
+    }
+  };
+}
+/* A supplier's empty address and pincode are filled from the bill once, when
+   the bill's GSTIN (or, with no GSTIN in the master, its name) is this
+   supplier's. Nothing already typed in is overwritten. */
+// the bill's seller block belongs to this supplier: same GSTIN, or no GSTIN in the master and the same name
+function sellerIs(sup, seller){
+  if(!sup || !seller) return false;
+  return sup.gstin ? tight(sup.gstin) === tight(seller.gstin) : tight(sup.name) === tight(seller.name);
+}
+function fillSupplierFromBill(sup, seller){
+  if(!sellerIs(sup, seller)) return false;
+  let ch = false;
+  if(!splitAddr(sup.address).length && seller.address.length){ sup.address = seller.address.join('\n'); ch = true; }
+  if(!sup.pincode && seller.pincode){ sup.pincode = seller.pincode; ch = true; }
+  if(!sup.gstin && seller.gstin){ sup.gstin = seller.gstin; ch = true; }
+  return ch;
+}
+/* Picks the supplier whose GSTIN is the seller's on the bill, then fills its blanks. */
+function applyBillSupplier(parties){
+  const c = activeCompany(); if(!c || !parties || !parties.seller) return '';
+  let note = '';
+  const hit = c.suppliers.find(s => s.gstin && tight(s.gstin) === tight(parties.seller.gstin));
+  if(hit && hit.id !== c.activeSupplierId){ c.activeSupplierId = hit.id; note = `Supplier set to ${hit.name} from the GSTIN on the bill.`; }
+  const sup = activeSupplier();
+  if(fillSupplierFromBill(sup, parties.seller)) note += `${note?' ':''}${sup.name}'s address and pincode filled in from the bill.`;
+  return note;
+}
+function renderParties(){
+  const host = $('partyBox'); if(!host) return;
+  if(!supLines.length){ host.innerHTML = ''; return; }
+  const v = voucherParties();
+  const src = s => s ? `<span class="chip">${esc(s)}</span>` : '';
+  const block = (title, p, extra) => `<div class="pcard">
+      <div class="ph">${title}</div>
+      <div class="pn">${esc(p.name || '—')}</div>
+      <div class="pa">${p.address.length ? p.address.map(esc).join('<br>') : '<span style="color:var(--bad)">no address</span>'}</div>
+      <div class="pm">${p.pincode ? 'PIN ' + esc(p.pincode) + ' · ' : '<span style="color:var(--warn)">no pincode</span> · '}${esc(p.state || '')}${p.gstin ? ' · GSTIN ' + esc(p.gstin) : ' · <span style="color:var(--bad)">no GSTIN</span>'}</div>
+      ${extra}
+    </div>`;
+  const bp = partiesNow(), cur = activeSupplier();
+  const clash = bp && bp.seller && cur && !sellerIs(cur, bp.seller)
+    ? `<div class="note bad">This bill is from <b>${esc(bp.seller.name)}</b> (GSTIN ${esc(bp.seller.gstin)}), but the supplier selected at the top is <b>${esc(cur.name)}</b>${cur.gstin ? ' (' + esc(cur.gstin) + ')' : ''}. Pick the right supplier, or add this GSTIN to it in Companies &amp; suppliers.</div>` : '';
+  host.innerHTML = `<div class="sub" style="margin-top:18px">Party details going to Tally</div>${clash}
+    <div class="pgrid">
+      ${block('Supplier (Bill from)', v.sup, `<div class="pm">Address from ${src(v.sup.from.address || 'nowhere')} ${!v.sup.from.address ? '— add it in Companies &amp; suppliers' : ''}</div>`)}
+      ${block('Consignee (Ship to) — your company', v.ship, `<div class="pm">From ${src(v.ship.from || 'nowhere')}${settings.gstin && (settings.gstRegName || settings.state) ? ` · GST registration <b>${esc(settings.gstRegName || (settings.state + ' Registration'))}</b>` : ''}</div>`)}
+    </div>`;
+}
+
 /* ============================ PARSE PASTED BILL ============================ */
 /* Handles bills copy-pasted in more than one shape:
    - two columns orders: "HSN, Qty, Rate, Amount" (original PDF-page order) or
@@ -2434,8 +2659,9 @@ function readHeaderBits(text){
 /* ============================ RENDER: LINES ============================ */
 function renderLines(){
   const host = $('lines');
-  if(!supLines.length){ host.innerHTML = ''; $('grandTotals').innerHTML = ''; updateBar(); return; }
+  if(!supLines.length){ host.innerHTML = ''; $('grandTotals').innerHTML = ''; renderParties(); updateBar(); return; }
   computeAll();
+  renderParties();
 
   host.innerHTML = supLines.map((sl,i) => {
     const sp = sl.split;
@@ -2671,6 +2897,10 @@ ${vouchers.join('\n')}
 function buildVoucher(){
   const t = totals();
   const sup = activeSupplier() || { name:'', gstin:'', state:settings.state };
+  const vp = voucherParties();
+  const addrList = (tag, lines) => lines.length
+    ? `<${tag}.LIST TYPE="String">\n${lines.map(l => `<${tag}>${esc(l)}</${tag}>`).join('\n')}\n</${tag}.LIST>\n` : '';
+  const regName = settings.gstin ? (String(settings.gstRegName||'').trim() || (settings.state ? settings.state + ' Registration' : '')) : '';
   const date = isoToTally($('h_date').value || todayISO());
   const invno = $('h_invno').value.trim() || `PUR-${date}`;
   const withTax = settings.includeTax === 'yes';
@@ -2717,9 +2947,14 @@ function buildVoucher(){
     if(t.roundOff) led += '\n' + ledgerEntry(settings.round, Math.abs(t.roundOff), t.roundOff > 0 ? 'dr' : 'cr');
   }
 
+  /* Supplier (Bill from): ADDRESS.LIST, PARTYPINCODE, STATENAME, PARTYGSTIN.
+     Our side (Consignee / Ship to): BASICBUYER… and CONSIGNEE… tags, plus the
+     company's own GST registration (GSTREGISTRATION, CMPGSTIN, CMPGSTSTATE) —
+     the same tags Tally writes on a purchase entered by hand. Without them an
+     imported voucher shows only the two names. */
   const voucher = `<TALLYMESSAGE xmlns:UDF="TallyUDF">
 <VOUCHER VCHTYPE="${esc(settings.vtype)}" ACTION="Create" OBJVIEW="Invoice Voucher View">
-<DATE>${date}</DATE>
+${addrList('ADDRESS', vp.sup.address)}${addrList('BASICBUYERADDRESS', vp.ship.address)}<DATE>${date}</DATE>
 <EFFECTIVEDATE>${date}</EFFECTIVEDATE>
 <VOUCHERNUMBER>${esc(invno)}</VOUCHERNUMBER>
 <NUMBERINGSTYLE>Manual</NUMBERINGSTYLE>
@@ -2728,14 +2963,17 @@ function buildVoucher(){
 <VOUCHERTYPENAME>${esc(settings.vtype)}</VOUCHERTYPENAME>
 <PARTYLEDGERNAME>${esc(sup.name)}</PARTYLEDGERNAME>
 <PARTYNAME>${esc(sup.name)}</PARTYNAME>
-<PARTYMAILINGNAME>${esc(sup.name)}</PARTYMAILINGNAME>
-<BASICBUYERNAME>${esc(settings.company)}</BASICBUYERNAME>
+<PARTYMAILINGNAME>${esc(sup.name)}</PARTYMAILINGNAME>${vp.sup.pincode?`\n<PARTYPINCODE>${esc(vp.sup.pincode)}</PARTYPINCODE>`:''}
+<BASICBUYERNAME>${esc(vp.ship.name)}</BASICBUYERNAME>
 <BASICBASEPARTYNAME>${esc(sup.name)}</BASICBASEPARTYNAME>
 <PLACEOFSUPPLY>${esc(settings.state)}</PLACEOFSUPPLY>
-<STATENAME>${esc(sup.state || settings.state)}</STATENAME>
+<STATENAME>${esc(vp.sup.state)}</STATENAME>
 <COUNTRYOFRESIDENCE>India</COUNTRYOFRESIDENCE>
-<GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE>
-<CMPGSTREGISTRATIONTYPE>Regular</CMPGSTREGISTRATIONTYPE>${settings.gstin?`\n<CMPGSTIN>${esc(settings.gstin)}</CMPGSTIN>`:''}${sup.gstin?`\n<PARTYGSTIN>${esc(sup.gstin)}</PARTYGSTIN>`:''}
+<GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE>${vp.sup.gstin?`\n<PARTYGSTIN>${esc(vp.sup.gstin)}</PARTYGSTIN>`:''}${regName?`\n<GSTREGISTRATION TAXTYPE="GST" TAXREGISTRATION="${esc(settings.gstin)}">${esc(regName)}</GSTREGISTRATION>`:''}
+<CMPGSTREGISTRATIONTYPE>Regular</CMPGSTREGISTRATIONTYPE>${settings.gstin?`\n<CMPGSTIN>${esc(settings.gstin)}</CMPGSTIN>`:''}${settings.state?`\n<CMPGSTSTATE>${esc(settings.state)}</CMPGSTSTATE>`:''}
+<CONSIGNEEMAILINGNAME>${esc(vp.ship.name)}</CONSIGNEEMAILINGNAME>${vp.ship.gstin?`\n<CONSIGNEEGSTIN>${esc(vp.ship.gstin)}</CONSIGNEEGSTIN>`:''}${vp.ship.pincode?`\n<CONSIGNEEPINCODE>${esc(vp.ship.pincode)}</CONSIGNEEPINCODE>`:''}
+<CONSIGNEESTATENAME>${esc(vp.ship.state)}</CONSIGNEESTATENAME>
+<CONSIGNEECOUNTRYNAME>India</CONSIGNEECOUNTRYNAME>
 <VCHENTRYMODE>Item Invoice</VCHENTRYMODE>
 <DIFFACTUALQTY>No</DIFFACTUALQTY>
 <ISCOMMONPARTY>No</ISCOMMONPARTY>
@@ -2985,7 +3223,8 @@ function renderRules(){
 }
 const SETTINGS_MAP = { company:'s_company', gstin:'s_gstin', state:'s_state', vtype:'s_vtype', godown:'s_godown',
   purchLocal18:'s_purchLocal18', purchInter18:'s_purchInter18', purchLocal5:'s_purchLocal5', purchInter5:'s_purchInter5',
-  cgst:'s_cgst', sgst:'s_sgst', igst:'s_igst', round:'s_round', includeTax:'s_includeTax' };
+  cgst:'s_cgst', sgst:'s_sgst', igst:'s_igst', round:'s_round', includeTax:'s_includeTax',
+  gstRegName:'s_gstRegName', shipName:'s_shipName', shipAddress:'s_shipAddress', shipPincode:'s_shipPincode' };
 
 function renderSettings(){
   Object.keys(SETTINGS_MAP).forEach(k => { const el = $(SETTINGS_MAP[k]); if(el) el.value = settings[k] == null ? '' : settings[k]; });
@@ -3034,13 +3273,15 @@ function renderCompanies(){
         <div class="admin-only"><label class="fld">Label shown in the dropdown</label>
         <input data-colabel="${esc(c.id)}" value="${esc(c.label)}" style="width:100%;max-width:420px;margin-bottom:10px"></div>
         <table class="grid">
-          <thead><tr><th>Supplier ledger name</th><th>GSTIN</th><th>State</th><th></th></tr></thead>
+          <thead><tr><th>Supplier ledger name</th><th>GSTIN</th><th>State</th><th>Address</th><th>Pincode</th><th></th></tr></thead>
           <tbody>${c.suppliers.map(s => `<tr>
             <td><input data-sup="${esc(c.id)}|${esc(s.id)}" data-f="name" value="${esc(s.name)}" style="width:260px"></td>
             <td><input data-sup="${esc(c.id)}|${esc(s.id)}" data-f="gstin" value="${esc(s.gstin||'')}" style="width:170px"></td>
             <td><input data-sup="${esc(c.id)}|${esc(s.id)}" data-f="state" value="${esc(s.state||'')}" style="width:110px"></td>
+            <td><textarea class="supaddr" data-sup="${esc(c.id)}|${esc(s.id)}" data-f="address" placeholder="filled from the next bill">${esc(s.address||'')}</textarea></td>
+            <td><input data-sup="${esc(c.id)}|${esc(s.id)}" data-f="pincode" value="${esc(s.pincode||'')}" style="width:80px"></td>
             <td><button class="mini danger" data-rmsup="${esc(c.id)}|${esc(s.id)}">Remove</button></td>
-          </tr>`).join('') || '<tr><td colspan="4" style="color:var(--ink-soft)">No suppliers yet.</td></tr>'}</tbody>
+          </tr>`).join('') || '<tr><td colspan="6" style="color:var(--ink-soft)">No suppliers yet.</td></tr>'}</tbody>
         </table>
         <div class="btnrow"><button class="mini" data-addsup="${esc(c.id)}">Add supplier</button></div>
       </div>
@@ -3147,9 +3388,14 @@ async function loadPdfFile(file){
   $('readNote').innerHTML = '';
   try{
     const buf = await file.arrayBuffer();
-    const text = await pdfToText(buf);
+    const got = await pdfRead(buf);
+    const text = got.text;
     $('pasteBox').value = text;
+    billParties = got.parties ? Object.assign({ text }, got.parties) : null;
+    const supNote = applyBillSupplier(billParties);
+    if(supNote){ save(); renderWorkspace(); renderCompanies(); }
     readBill(`Read from ${file.name}`);
+    if(supNote) $('readNote').innerHTML += `<div class="note">${esc(supNote)}</div>`;
     lastPdfName = file.name;
     actLog('PDF read', `${file.name} · ${$('h_invno').value.trim() || 'no invoice no.'} · ${supLines.length} line${supLines.length===1?'':'s'}`);
   }catch(err){
@@ -3406,6 +3652,10 @@ const SETTINGS_FIELDS_PB = [
   ['state','Your state'],
   ['vtype','Voucher type'],
   ['godown','Godown'],
+  ['gstRegName','GST registration name in Tally'],
+  ['shipName','Consignee name'],
+  ['shipAddress','Consignee address'],
+  ['shipPincode','Consignee pincode'],
   ['purchLocal18','Purchase ledger — 18% items, within state'],
   ['purchInter18','Purchase ledger — 18% items, outside state'],
   ['purchLocal5','Purchase ledger — 5% items, within state'],
@@ -3439,7 +3689,7 @@ function ensureMasterIds(){
 }
 
 const ITEM_COL_WIDTHS_PB = [{wch:14},{wch:30},{wch:48},{wch:14},{wch:10},{wch:11},{wch:11},{wch:10},{wch:12},{wch:8},{wch:30}];
-const SUP_COL_WIDTHS_PB  = [{wch:14},{wch:36},{wch:17},{wch:14}];
+const SUP_COL_WIDTHS_PB  = [{wch:14},{wch:36},{wch:17},{wch:14},{wch:50},{wch:9}];
 
 function itemRowObjectsPB(){
   ensureMasterIds();
@@ -3453,7 +3703,8 @@ function supplierRowObjectsPB(){
   ensureMasterIds();
   const c = activeCompany();
   return (c ? c.suppliers : []).map(s => ({
-    'ID': s.id || '', 'Supplier Name': s.name, 'GSTIN': s.gstin || '', 'State': s.state || ''
+    'ID': s.id || '', 'Supplier Name': s.name, 'GSTIN': s.gstin || '', 'State': s.state || '',
+    'Address': s.address || '', 'Pincode': s.pincode || ''
   }));
 }
 
@@ -3471,7 +3722,7 @@ function buildMasterInstructionsRowsPB(){
     [],
     ['SHEETS IN THIS FILE'],
     ['Items', 'One row per item code.'],
-    ['Suppliers', 'One row per supplier — name, GSTIN and state.'],
+    ['Suppliers', 'One row per supplier — name, GSTIN, state, address (Alt+Enter for a new line) and pincode.'],
     ['Settings', 'One row per Tally setting. Leave a Value blank to leave that setting unchanged.'],
     ['', '(A sheet is only present if it was included in this export.)'],
     [],
@@ -3564,7 +3815,11 @@ function parseSupplierRowsPB(rows, problems, warnings){
       gstin = '';
     }
     const state = String(r['State']||'').trim();
-    out.push({ id, name, gstin, state });
+    const row = { id, name, gstin, state };
+    // older master files have no Address/Pincode columns — leave those alone then
+    if('Address' in r) row.address = String(r['Address']||'').trim();
+    if('Pincode' in r) row.pincode = String(r['Pincode']||'').trim();
+    out.push(row);
   });
   return out;
 }
